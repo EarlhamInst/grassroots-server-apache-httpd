@@ -22,6 +22,7 @@
 #include "apr_jobs_manager.h"
 #include "apr_servers_manager.h"
 #include "key_value_pair.h"
+#include "multipart_request.h"
 #include "mod_grassroots_config.h"
 #include "apr_grassroots_servers.h"
 
@@ -104,6 +105,10 @@ static const char *SetGrassrootsUserAuthOrgKey (cmd_parms *cmd_p, void *cfg_p, c
 
 static const char *SetGrassrootsAddUsers (cmd_parms *cmd_p, void *cfg_p, const char *arg_s);
 
+static const char *SetGrassrootsUploadsPath (cmd_parms *cmd_p, void *cfg_p, const char *arg_s);
+
+static const char *SetGrassrootsUploadsMaxSize (cmd_parms *cmd_p, void *cfg_p, const char *arg_s);
+
 
 static void *CreateServerConfig (apr_pool_t *pool_p, server_rec *server_p);
 
@@ -182,6 +187,8 @@ static const command_rec s_grassroots_directives [] =
 	AP_INIT_TAKE1 ("GrassrootsUserNameKey", SetGrassrootsUserAuthNameKey, NULL, ACCESS_CONF, "Set the user claim name key suffix for querying the user details"),
 	AP_INIT_TAKE1 ("GrassrootsUserOrgKey", SetGrassrootsUserAuthOrgKey, NULL, ACCESS_CONF, "Set the user claim organization key suffix for querying the user details"),
 	AP_INIT_TAKE1 ("GrassrootsAddAuthenticatedUsers", SetGrassrootsAddUsers, NULL, ACCESS_CONF, "Automatically add authenticated users to the system"),
+	AP_INIT_TAKE1 ("GrassrootsUploadsPath", SetGrassrootsUploadsPath, NULL, ACCESS_CONF, "The directory to save files uploaded in multipart/form-data requests to. File uploads are disabled if this is not set"),
+	AP_INIT_TAKE1 ("GrassrootsUploadsMaxSize", SetGrassrootsUploadsMaxSize, NULL, ACCESS_CONF, "The maximum total size of the files uploaded in a single request, in bytes with an optional K, M or G suffix. 0 means no limit"),
 
 	{ NULL }
 };
@@ -347,6 +354,8 @@ static GrassrootsLocationConfig *CreateConfig (apr_pool_t *pool_p, server_rec *s
 							config_p -> glc_servers_p = servers_p;
 							config_p -> glc_server_p = server_p;
 							config_p -> glc_add_user_flag = false;
+							config_p -> glc_uploads_path_s = NULL;
+							config_p -> glc_uploads_max_size = -1;
 						}
 				}
 		}
@@ -448,7 +457,16 @@ static void *MergeConfigs (apr_pool_t *pool_p, void *base_p, void *new_p)
 																																					merged_config_p -> glc_servers_p = merged_servers_p;
 																																					merged_config_p -> glc_server_p = new_config_p -> glc_server_p ? new_config_p -> glc_server_p : base_config_p -> glc_server_p;
 
-																																					return merged_config_p;
+																																					merged_config_p -> glc_uploads_max_size = (new_config_p -> glc_uploads_max_size >= 0) ? new_config_p -> glc_uploads_max_size : base_config_p -> glc_uploads_max_size;
+
+																																					if (CopyStringValue (pool_p, base_config_p -> glc_uploads_path_s, new_config_p -> glc_uploads_path_s, & (merged_config_p -> glc_uploads_path_s)))
+																																						{
+																																							return merged_config_p;
+																																						}
+																																					else
+																																						{
+																																							ap_log_error (APLOG_MARK, APLOG_CRIT, APR_EGENERAL, NULL, "failed to set merged config glc_uploads_path_s from \"%s\" and \"%s\"", base_config_p -> glc_uploads_path_s ? base_config_p -> glc_uploads_path_s : "NULL", new_config_p -> glc_uploads_path_s ? new_config_p -> glc_uploads_path_s : "NULL");
+																																						}
 																																				}
 																																			else
 																																				{
@@ -876,6 +894,73 @@ static const char *SetGrassrootsAddUsers (cmd_parms *cmd_p, void *cfg_p, const c
 }
 
 
+static const char *SetGrassrootsUploadsPath (cmd_parms *cmd_p, void *cfg_p, const char *arg_s)
+{
+	GrassrootsLocationConfig *config_p = (GrassrootsLocationConfig *) cfg_p;
+
+	return SetGrassrootsConfigString (cmd_p, & (config_p -> glc_uploads_path_s), arg_s, config_p);
+}
+
+
+/*
+ * The value is a number of bytes with an optional K, M or G suffix.
+ * 0 means no limit other than LimitRequestBody.
+ */
+static const char *SetGrassrootsUploadsMaxSize (cmd_parms *cmd_p, void *cfg_p, const char *arg_s)
+{
+	GrassrootsLocationConfig *config_p = (GrassrootsLocationConfig *) cfg_p;
+	char *end_s = NULL;
+	apr_off_t size = 0;
+	int shift = 0;
+
+	if ((apr_strtoff (&size, arg_s, &end_s, 10) != APR_SUCCESS) || (end_s == arg_s) || (size < 0))
+		{
+			return "GrassrootsUploadsMaxSize must be a non-negative number of bytes, optionally followed by K, M or G";
+		}
+
+	switch (*end_s)
+		{
+			case '\0':
+				break;
+
+			case 'k':
+			case 'K':
+				shift = 10;
+				++ end_s;
+				break;
+
+			case 'm':
+			case 'M':
+				shift = 20;
+				++ end_s;
+				break;
+
+			case 'g':
+			case 'G':
+				shift = 30;
+				++ end_s;
+				break;
+
+			default:
+				return "GrassrootsUploadsMaxSize has an invalid suffix, use K, M or G";
+		}
+
+	if (*end_s != '\0')
+		{
+			return "GrassrootsUploadsMaxSize has trailing characters after its value";
+		}
+
+	if (size > (APR_INT64_MAX >> shift))
+		{
+			return "GrassrootsUploadsMaxSize is too large";
+		}
+
+	config_p -> glc_uploads_max_size = size << shift;
+
+	return NULL;
+}
+
+
 
 
 static apr_status_t CleanUpTasks (void *value_p)
@@ -1158,7 +1243,20 @@ static int GrassrootsHandler (request_rec *req_p)
 
 							if (grassroots_p)
 								{
-									json_req_p = GetRequestBodyAsJSON (req_p);
+									if (IsMultipartRequest (req_p))
+										{
+											/* A JSON request part along with any uploaded files */
+											int multipart_res = GetMultipartRequestAsJSON (req_p, config_p -> glc_uploads_path_s, config_p -> glc_uploads_max_size, &json_req_p);
+
+											if (multipart_res != OK)
+												{
+													res = multipart_res;
+												}
+										}
+									else
+										{
+											json_req_p = GetRequestBodyAsJSON (req_p);
+										}
 								}
   					}
   					break;
@@ -1179,9 +1277,9 @@ static int GrassrootsHandler (request_rec *req_p)
   					break;
 				}
 
-  		if (res == HTTP_METHOD_NOT_ALLOWED)
+  		if (res != DECLINED)
   			{
-  				/* nothing to do */
+  				/* an error status such as HTTP_METHOD_NOT_ALLOWED or a multipart request error has already been set */
   			}
   		else if (json_req_p && grassroots_uri_s)
   			{

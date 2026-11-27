@@ -192,6 +192,22 @@ typedef struct
 
 	bool glc_add_user_flag;
 
+
+	/**
+	 * The directory where files uploaded in multipart/form-data requests
+	 * are saved. If this is <code>NULL</code>, file uploads are disabled.
+	 */
+	char *glc_uploads_path_s;
+
+
+	/**
+	 * The maximum total size in bytes of the files uploaded in a single
+	 * request. A value less than or equal to zero means that there is no
+	 * limit other than Apache's LimitRequestBody. A negative value means
+	 * that it has not been set, so the value is inherited when merging.
+	 */
+	apr_off_t glc_uploads_max_size;
+
 } GrassrootsLocationConfig;
 
 

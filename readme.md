@@ -95,6 +95,14 @@ The available configuration properties are described below:
  * **GrassrootsJobsManagersPath**: The path to the service module files. If 
  omitted, this will default to being *jobs_managers* within the directory specified by the
  `GrassrootsRoot` directive.
+ * **GrassrootsUploadsPath**: The directory where files uploaded as part of a 
+ `multipart/form-data` request are saved. This directory must already exist and be writable
+ by the httpd user. If omitted, file uploads are disabled and multipart requests are rejected
+ with a *415 Unsupported Media Type* response.
+ * **GrassrootsUploadsMaxSize**: The maximum total size of the files uploaded in a single 
+ request, in bytes with an optional `K`, `M` or `G` suffix, e.g. `500M`. Requests that exceed
+ it are rejected with a *413 Request Entity Too Large* response. If omitted or `0`, the only
+ limit is httpd's own `LimitRequestBody` directive, which also applies to all requests.
 
 
 An example file is listed below that specfies that Grassoots is installed in the 
@@ -136,6 +144,41 @@ CacheSocacheMaxSize 102400
 	# The path to the service configuration files
 	GrassrootsServicesConfigPath my_config_files
 </LocationMatch>
+~~~
+
+### Uploading files
+
+As well as sending a JSON request as the body of a `POST` request with a `Content-Type` of
+`application/json`, clients can send a `multipart/form-data` request so that files can be 
+uploaded along with the JSON request. This requires `GrassrootsUploadsPath` to be set.
+
+ * The JSON request must be sent in a part named `grassroots_request`.
+ * Every other named part is treated as an uploaded file and is saved into a new, uniquely-named
+ `upload-XXXXXX` directory within `GrassrootsUploadsPath`. The filename sent by the client is 
+ sanitised and is only used to make the saved file's name recognisable; it never controls 
+ where the file is saved.
+ * A parameter refers to an uploaded file by setting its `current_value` to `@upload:` followed
+ by the name of the part, either as a string, `"current_value": "@upload:reads"`, or as the 
+ value of a resource, `"current_value": { "protocol": "file", "value": "@upload:reads" }`. 
+ Before the request is processed, each of these is replaced with a `file` resource whose value
+ is the path of the saved file and whose title is the client's filename. Referring to a part 
+ that was not uploaded gives a *400 Bad Request* response.
+
+For example, using curl:
+
+~~~{.sh}
+curl -F 'grassroots_request=<request.json;type=application/json' \
+     -F 'reads=@sample.fastq' \
+     https://example.com/grassroots/controller
+~~~
+
+Any uploaded files that the JSON request does not refer to are deleted once the request has 
+been read, as are all of the uploaded files if the request fails. Files that are referred to 
+are left in place since asynchronous jobs may still need them after the request has finished, 
+so `GrassrootsUploadsPath` should be cleaned up periodically, e.g. with a cron job such as
+
+~~~{.sh}
+find /opt/grassroots/uploads -mindepth 1 -mtime +7 -delete
 ~~~
 
 ### Updating envvars

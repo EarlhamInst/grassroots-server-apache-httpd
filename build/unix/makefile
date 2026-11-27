@@ -3,6 +3,7 @@ DIR_BUILD :=  $(realpath $(dir $(lastword $(MAKEFILE_LIST)))/$(PLATFORM))
 DIR_SRC := $(realpath $(DIR_BUILD)/../../../src)
 DIR_INCLUDE := $(realpath $(DIR_BUILD)/../../../include)
 DIR_CONF := ../../../conf
+DIR_TEST := $(realpath $(DIR_BUILD)/../../../test)
 
 ifeq ($(DIR_BUILD_CONFIG),)
 export DIR_BUILD_CONFIG = $(realpath $(DIR_BUILD)/../../../../../build-config/unix/)
@@ -88,7 +89,9 @@ SRCS 	= \
 	$(DIR_SRC)/apr_jobs_manager.c \
 	$(DIR_SRC)/apr_external_servers_manager.c \
 	$(DIR_SRC)/apache_output_stream.c \
-	$(DIR_SRC)/apr_grassroots_servers.c
+	$(DIR_SRC)/apr_grassroots_servers.c \
+	$(DIR_SRC)/multipart_parser.c \
+	$(DIR_SRC)/multipart_request.c
 
 LDFLAGS += -L$(DIR_GRASSROOTS_UTIL_LIB) -l$(GRASSROOTS_UTIL_LIB_NAME) \
 	-L$(DIR_GRASSROOTS_USERS_LIB) -l$(GRASSROOTS_USERS_LIB_NAME) \
@@ -121,7 +124,7 @@ $(DIR_OBJS)/%.o : %.c
 		sed -e 's/^ *//' -e 's/$$/:/' >> $(basename $@).d
 	@rm -f $(basename $@).d.tmp   	
 
-.PHONY:	all env conf
+.PHONY:	all env conf test
 
 
 env:
@@ -139,6 +142,11 @@ all:
 	@echo "	$(APXS) -n $(NAME) $(INCLUDES) -D BUILD=$(BUILD) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -c $(SRCS)"
 	$(APXS) -n $(NAME) $(INCLUDES) -D BUILD=$(BUILD) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -c $(SRCS)
 		
+# Unit tests for the multipart/form-data parser, which doesn't depend on httpd
+test:
+	$(CC) -Wall -Wextra -I$(DIR_INCLUDE) -o $(DIR_BUILD)/test_multipart_parser $(DIR_TEST)/test_multipart_parser.c $(DIR_SRC)/multipart_parser.c
+	$(DIR_BUILD)/test_multipart_parser
+
 clean:
 	@rm -fr src/*.o src/*.lo src/*.slo src/*.la
 		
