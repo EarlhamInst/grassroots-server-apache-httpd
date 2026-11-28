@@ -160,6 +160,9 @@ uploaded along with the JSON request. This requires `GrassrootsUploadsPath` to b
  * A parameter refers to an uploaded file by setting its `current_value` to `@upload:` followed
  by the name of the part, either as a string, `"current_value": "@upload:reads"`, or as the 
  value of a resource, `"current_value": { "protocol": "file", "value": "@upload:reads" }`. 
+ For parameters in repeatable groups, whose `current_value` is an array with a value for each 
+ entry, any of the array's elements can be a placeholder in either form, e.g. 
+ `"current_value": [ "@upload:reads_1", { "protocol": "file", "value": "@upload:reads_2" } ]`.
  Before the request is processed, each of these is replaced with a `file` resource whose value
  is the path of the saved file and whose title is the client's filename. Referring to a part 
  that was not uploaded gives a *400 Bad Request* response.
@@ -171,6 +174,25 @@ curl -F 'grassroots_request=<request.json;type=application/json' \
      -F 'reads=@sample.fastq' \
      https://example.com/grassroots/controller
 ~~~
+
+The response lists the files that were saved, so that later requests can use them again 
+without uploading them, e.g.
+
+~~~{.json}
+"uploads": [
+  { "part": "reads", "reference": "upload-AbC123/0-sample.fastq", "size": 1234, "filename": "sample.fastq" }
+]
+~~~
+
+A later request, which must also be a `multipart/form-data` request, refers to one of these 
+files by using `@uploaded:` followed by its reference in place of the `@upload:` placeholder, 
+e.g. `"current_value": "@uploaded:upload-AbC123/0-sample.fastq"`, in any of the forms that 
+`@upload:` can be used in. The reference must be exactly as the server sent it, so it can only 
+refer to files within `GrassrootsUploadsPath`, otherwise the response is *400 Bad Request*. Each 
+time a file is reused its modification time is updated so that clean up jobs based on the 
+modification time, such as the one below, only remove files that have not been used recently. 
+If the file has already been removed, the response is *412 Precondition Failed* and the client 
+should send the request again with the file uploaded.
 
 Any uploaded files that the JSON request does not refer to are deleted once the request has 
 been read, as are all of the uploaded files if the request fails. Files that are referred to 

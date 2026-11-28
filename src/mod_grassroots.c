@@ -1199,6 +1199,7 @@ static int GrassrootsHandler (request_rec *req_p)
   	{
 			GrassrootsLocationConfig *config_p = ap_get_module_config (req_p -> per_dir_config, &grassroots_module);
   		json_t *json_req_p = NULL;
+  		json_t *uploads_json_p = NULL;
   		char *grassroots_uri_s = NULL;
 			GrassrootsServer *grassroots_p = NULL;
 			User *user_p = NULL;
@@ -1246,7 +1247,7 @@ static int GrassrootsHandler (request_rec *req_p)
 									if (IsMultipartRequest (req_p))
 										{
 											/* A JSON request part along with any uploaded files */
-											int multipart_res = GetMultipartRequestAsJSON (req_p, config_p -> glc_uploads_path_s, config_p -> glc_uploads_max_size, &json_req_p);
+											int multipart_res = GetMultipartRequestAsJSON (req_p, config_p -> glc_uploads_path_s, config_p -> glc_uploads_max_size, &json_req_p, &uploads_json_p);
 
 											if (multipart_res != OK)
 												{
@@ -1321,7 +1322,18 @@ static int GrassrootsHandler (request_rec *req_p)
 
 							if (res_p)
 								{
-									char *res_s = json_dumps (res_p, JSON_INDENT (2));
+									char *res_s = NULL;
+
+									/* Tell the client how to refer to any uploaded files in later requests */
+									if (uploads_json_p && json_is_object (res_p) && (json_array_size (uploads_json_p) > 0))
+										{
+											if (json_object_set (res_p, MULTIPART_UPLOADS_RESPONSE_KEY_S, uploads_json_p) != 0)
+												{
+													PrintErrors (STM_LEVEL_WARNING, __FILE__, __LINE__, "Failed to add details of uploaded files to response");
+												}
+										}
+
+									res_s = json_dumps (res_p, JSON_INDENT (2));
 
 									if (res_s)
 										{
@@ -1376,6 +1388,11 @@ static int GrassrootsHandler (request_rec *req_p)
 
 					ap_rprintf (req_p, "Error getting input data from request");
 					res = HTTP_BAD_REQUEST;
+				}
+
+			if (uploads_json_p)
+				{
+					json_decref (uploads_json_p);
 				}
 
   	}		/* if ((req_p -> handler) && (strcmp (req_p -> handler, "grassroots-handler") == 0)) */
